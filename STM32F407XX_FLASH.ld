@@ -57,7 +57,7 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 128K
 CCMRAM (xrw)      : ORIGIN = 0x10000000, LENGTH = 64K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 1024K
+FLASH (rx)      : ORIGIN = DEFINED(env_app_slot) ? 0x08020000 : 0x08000000, LENGTH = 128K
 }
 
 /* Highest address of the user mode stack */
@@ -72,6 +72,7 @@ SECTIONS
   /* The startup code goes first into FLASH */
   .isr_vector :
   {
+    __env_vector_table = .;
     . = ALIGN(4);
     KEEP(*(.isr_vector)) /* Startup code */
     . = ALIGN(4);
@@ -169,6 +170,7 @@ SECTIONS
 
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);
+  __env_image_end = LOADADDR(.tdata) + SIZEOF(.tdata);
 
   /* Initialized data sections goes into RAM, load LMA copy after code */
   .data :

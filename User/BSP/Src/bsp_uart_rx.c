@@ -2,9 +2,9 @@
 #include "ring_buffer.h"
 #include "usart.h"
 
-#define DMA_RX_SIZE 64U
+#define DMA_RX_SIZE 256U
 
-static uint8_t dma_buffer[DMA_RX_SIZE]; // 第一层：硬件 DMA 专用的 64 字节循环接收区
+static uint8_t dma_buffer[DMA_RX_SIZE];
 static uint16_t read_pos;               // 记录上一次从 dma_buffer 搬走到哪里了
 static RingBuffer rx_ring;              // 第二层：供上层任务读取的 256 字节软件环形队列
 // 启动 USART1 的“DMA 接收 + 空闲中断（IDLE）”模式

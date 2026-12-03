@@ -19,15 +19,21 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
+#include "adc.h"
 #include "dma.h"
 #include "i2c.h"
+#include "rtc.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
+#include "fsmc.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <stdio.h>
 #include "bsp_dwt.h"
+#include "display.h"
+#include "stm32f4xx_ll_adc.h"
 #include "bsp_aht10.h"
 /* USER CODE END Includes */
 
@@ -38,7 +44,8 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define CAL_INPUT_MV  3000U
+#define CAL_PA5_MV    1500U
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -49,7 +56,13 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+static volatile uint16_t adc_buf[64];
+static volatile uint32_t pa5_mv;     // PA5 的电压估算值，单位 mV
+static volatile uint32_t input_mv;
 
+static volatile uint32_t battery_mv;       // 模拟电池电压，mV
+static volatile uint8_t battery_percent;   // 0～100
+static volatile uint8_t battery_alarm;     // 0 正常，1 低电，2 严重低电
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -72,6 +85,10 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
+  extern const uint32_t __env_vector_table;
+  SCB->VTOR = (uint32_t)&__env_vector_table;
+  __DSB();
+  __ISB();
 
   /* USER CODE END 1 */
 
@@ -96,8 +113,20 @@ int main(void)
   MX_DMA_Init();
   MX_USART1_UART_Init();
   MX_I2C1_Init();
+  MX_I2C2_Init();
+  MX_ADC1_Init();
+  MX_TIM2_Init();
+  MX_RTC_Init();
+  MX_FSMC_Init();
   /* USER CODE BEGIN 2 */
-  
+  Display_Init();
+
+  // 开启 ADC1 的 DMA 采集，采集 64 个数据，存入 adc_buf 数组
+  if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buf, 64) != HAL_OK)
+    Error_Handler();
+  //开启定时器 2，作为 ADC1 的触发源
+  if (HAL_TIM_Base_Start(&htim2) != HAL_OK)
+      Error_Handler();
   /* USER CODE END 2 */
 
   /* Init scheduler */
@@ -166,7 +195,80 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+static uint32_t Median3(uint32_t a, uint32_t b, uint32_t c)
+{
+    if ((a <= b && b <= c) || (c <= b && b <= a))
+        return b;
+    if ((b <= a && a <= c) || (c <= a && a <= b))
+        return a;
+    return c;
+}
 
+static void UpdatePa5Voltage(uint32_t start)
+{
+    static uint32_t prev1, prev2;
+    static uint8_t ready;
+    uint32_t sum = 0;
+    uint32_t reference = 0;
+
+    for (uint32_t i = 0; i < 16; i++)
+    {
+        sum += adc_buf[start + 2 * i];
+        reference += adc_buf[start + 2 * i + 1];
+    }
+    if (reference < 16U * 500U) return;
+    uint32_t calibration = *VREFINT_CAL_ADDR;
+    uint32_t vdda = 3300U;
+    if (calibration >= 1000U && calibration <= 2000U)
+        vdda = calibration * 3300U * 16U / reference;
+    uint32_t now_mv = (sum * vdda) / (16U * 4095U);
+
+    if (!ready) {
+        prev1 = now_mv;
+        prev2 = now_mv;
+        ready = 1;
+    }
+
+    pa5_mv = Median3(prev2, prev1, now_mv);
+    prev2 = prev1;
+    prev1 = now_mv;
+
+    battery_mv = pa5_mv * 2U;
+
+    // 3000 mV 对应 0%，4200 mV 对应 100%
+    if (battery_mv <= 3000U)
+        battery_percent = 0;
+    else if (battery_mv >= 4200U)
+        battery_percent = 100;
+    else
+        battery_percent = (battery_mv - 3000U) * 100U / 1200U;
+
+    // 分级告警，先判断最严重的一档
+    if (battery_percent <= 10U)
+        battery_alarm = 2;
+    else if (battery_percent <= 20U)
+        battery_alarm = 1;
+    else
+        battery_alarm = 0;
+
+}
+
+void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
+{
+    if (hadc->Instance == ADC1)
+        UpdatePa5Voltage(0);
+}
+
+uint32_t Battery_Millivolts(void)
+{
+    return battery_mv;
+}
+
+void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
+{
+    if (hadc->Instance == ADC1)
+        UpdatePa5Voltage(32);
+}
 /* USER CODE END 4 */
 
 /**
