@@ -37,11 +37,6 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
-# Link directories setup
-target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined library search paths
-)
-
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
@@ -56,7 +51,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     User/BSP/Src/bsp_uart_rx.c    
     User/Common/Src/ring_buffer.c
     User/BSP/Src/bsp_aht10.c
-    User/Common/Src/sensor.c
     User/Common/Src/modbus_rtu.c
     Middlewares/Third_Party/FreeModbus/mbfuncholding.c
     Middlewares/Third_Party/EasyLogger/elog.c
@@ -80,11 +74,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     User/Display
     User/Display/Font
     
-)
-
-# Add project symbols (macros)
-target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
 )
 
 # Remove wrong libob.a library dependency when using cpp files

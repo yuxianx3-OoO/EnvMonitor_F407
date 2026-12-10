@@ -192,7 +192,7 @@ bool Esp_Queue(const EspRequest *request)
 {
     return osMessageQueuePut(espCommandQueueHandle, request, 0, 0) == osOK;
 }
-
+//从消息队列中取出 AT 命令请求，执行命令，进行失败重试，并通过回调函数通知执行结果
 void Esp_Service(void)
 {
     EspRequest request;

@@ -20,8 +20,6 @@ typedef struct
 {
     SensorStatus (*init)(void);
     SensorStatus (*read)(SensorSample *sample);
-    SensorStatus (*self_test)(void);
-    const char *(*get_info)(void);
 } SensorDriver;
 
 #endif

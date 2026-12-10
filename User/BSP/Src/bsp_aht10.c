@@ -134,14 +134,7 @@ static SensorStatus AHT10_ReadSample(SensorSample *sample)
     return SENSOR_OK;
 }
 
-static const char *AHT10_GetInfo(void)
-{
-    return "AHT10 T(0.1C) RH(0.1%RH)";
-}
-//将上述 4 个函数赋值给 SensorDriver 结构体中的函数指针
 const SensorDriver AHT10_Driver = {
     .init = AHT10_Init,
-    .read = AHT10_ReadSample,
-    .self_test = AHT10_SelfTest,
-    .get_info = AHT10_GetInfo
+    .read = AHT10_ReadSample
 };
