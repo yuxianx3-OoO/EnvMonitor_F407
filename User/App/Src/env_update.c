@@ -53,6 +53,7 @@ bool EnvUpdate_Notify(const char *manifest)
 }
 
 unsigned EnvUpdate_Status(void) { return phase; }
+unsigned EnvUpdate_Progress(void) { return percent; }
 
 void EnvUpdate_Heartbeat(void)
 {

@@ -9,6 +9,7 @@ bool EnvUpdate_Notify(const char *manifest);
 void EnvUpdate_Service(void);
 bool EnvUpdate_Draw(void);
 unsigned EnvUpdate_Status(void);
+unsigned EnvUpdate_Progress(void);
 void EnvUpdate_Heartbeat(void);
 
 #endif

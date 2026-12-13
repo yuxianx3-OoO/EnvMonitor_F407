@@ -37,6 +37,37 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+# FreeRTOS port assembly calls vTaskSwitchContext by name; keep it out of LTO.
+set_property(TARGET ${CMAKE_PROJECT_NAME} STM32_Drivers
+    PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+set_property(TARGET FreeRTOS PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE FALSE)
+
+# LVGL v8.3.11 minimal source set
+file(GLOB_RECURSE LVGL_CORE_SOURCES
+    Middlewares/Third_Party/lvgl/src/core/*.c
+    Middlewares/Third_Party/lvgl/src/draw/*.c
+    Middlewares/Third_Party/lvgl/src/font/*.c
+    Middlewares/Third_Party/lvgl/src/hal/*.c
+    Middlewares/Third_Party/lvgl/src/misc/*.c
+    Middlewares/Third_Party/lvgl/src/widgets/*.c
+    Middlewares/Third_Party/lvgl/src/extra/lv_extra.c
+    Middlewares/Third_Party/lvgl/src/extra/layouts/flex/*.c
+    Middlewares/Third_Party/lvgl/src/extra/themes/default/*.c
+    Middlewares/Third_Party/lvgl/src/extra/widgets/chart/*.c
+    Middlewares/Third_Party/lvgl/src/extra/widgets/list/*.c
+    Middlewares/Third_Party/lvgl/src/extra/widgets/msgbox/*.c
+    Middlewares/Third_Party/lvgl/src/extra/widgets/spinbox/*.c
+)
+# Exclude unused GPU draw backends
+list(FILTER LVGL_CORE_SOURCES EXCLUDE REGEX "src/draw/(arm2d|nxp|sdl|stm32_dma2d|swm341_dma2d)/")
+# Always optimize LVGL library sources for size so Debug builds also fit the 256 KB App slot
+set_source_files_properties(${LVGL_CORE_SOURCES} PROPERTIES COMPILE_OPTIONS "-Os")
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE -Og)
+    target_compile_options(STM32_Drivers PRIVATE -Os)
+    target_compile_options(FreeRTOS PRIVATE -Os)
+endif()
+
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
@@ -61,6 +92,22 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     User/BSP/Src/bsp_bh1750.c
     User/BSP/Src/bsp_bmp280.c
     User/BSP/Src/bsp_ags10.c
+    User/BSP/Src/bsp_touch.c
+    User/Gui/port/lv_port_disp.c
+    User/Gui/port/lv_port_indev.c
+    User/Gui/fonts/gui_font_cn_12.c
+    User/Gui/fonts/gui_font_cn_14.c
+    User/Gui/fonts/gui_font_cn_16.c
+    User/Gui/fonts/gui_font_num_22.c
+    User/Gui/fonts/gui_font_num_34.c
+    User/Gui/gui_theme.c
+    User/Gui/gui_calib.c
+    User/Gui/gui_home.c
+    User/Gui/gui_trend.c
+    User/Gui/gui_settings.c
+    User/Gui/gui_info.c
+    User/Gui/gui.c
+    ${LVGL_CORE_SOURCES}
 )
 
 # Add include paths
@@ -70,10 +117,17 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     User/Common/Inc
     Middlewares/Third_Party/FreeModbus
     Middlewares/Third_Party/EasyLogger
+    Middlewares/Third_Party/lvgl
     User/App/Inc
     User/Display
     User/Display/Font
-    
+    User/Gui
+    User/Gui/port
+    User/Gui/fonts
+)
+
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+    LV_CONF_INCLUDE_SIMPLE
 )
 
 # Remove wrong libob.a library dependency when using cpp files

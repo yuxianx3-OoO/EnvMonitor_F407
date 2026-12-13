@@ -48,6 +48,8 @@
 #include "env_network.h"
 #include "env_update.h"
 #include "env_config.h"
+#include "app_bridge.h"
+#include "gui.h"
 #include "elog.h"
 #include <stdatomic.h>
 /* USER CODE END Includes */
@@ -78,6 +80,7 @@ typedef enum
 /* USER CODE BEGIN PD */
 #define KEY0_CHANGED_FLAG  1U
 #define KEY_LONG_TICKS  1000U
+#define KEY_CALIB_TICKS 3000U
 #define TVOC_ZERO_FLAG  (1U << 1)
 #define DISPLAY_TEST_FLAG (1U << 2)
 #define SAMPLE_READY (1U << 0)
@@ -106,6 +109,15 @@ static volatile LogLevel log_level = LOG_LEVEL_INFO;
 static atomic_uint sample_dropped;
 static atomic_uint sample_irq_dropped;
 static atomic_uint max_i2c_wait;
+static atomic_uint st_aht10;
+static atomic_uint st_bh1750;
+static atomic_uint st_bmp280;
+static atomic_uint st_ags10;
+static atomic_uint st_nor;
+static uint8_t ags_last_frame[5];
+static uint32_t ags_last_ppb;
+static uint32_t ags_last_res_x100;
+static atomic_uint ags_cmd_req; /* 1=zero cal, 2=factory reset, 3=read resistance */
 static uint16_t modbus_snapshot[10];
 
 
@@ -140,7 +152,11 @@ const osThreadAttr_t sensorTask_attributes = {
 };
 osThreadId_t displayTaskHandle;
 const osThreadAttr_t displayTask_attributes = {
-  .name = "displayTask", .stack_size = 384 * 4, .priority = osPriorityLow
+  .name = "guiTask", .stack_size = 1024 * 4, .priority = osPriorityLow
+};
+osThreadId_t cfgTaskHandle;
+const osThreadAttr_t cfgTask_attributes = {
+  .name = "cfgTask", .stack_size = 384 * 4, .priority = osPriorityBelowNormal
 };
 osThreadId_t networkTaskHandle;
 const osThreadAttr_t networkTask_attributes = {
@@ -152,6 +168,10 @@ const osThreadAttr_t watchdogTask_attributes = {
 };
 osMessageQueueId_t displayQueueHandle;
 const osMessageQueueAttr_t displayQueue_attributes = { .name = "displayQueue" };
+osMessageQueueId_t cfgQueueHandle;
+const osMessageQueueAttr_t cfgQueue_attributes = { .name = "cfgQueue" };
+osMessageQueueId_t cfgResultQueueHandle;
+const osMessageQueueAttr_t cfgResultQueue_attributes = { .name = "cfgResultQueue" };
 osMessageQueueId_t uploadQueueHandle;
 osMessageQueueId_t espCommandQueueHandle;
 const osMessageQueueAttr_t espCommandQueue_attributes = { .name = "espCommandQueue" };
@@ -194,6 +214,7 @@ void StartLogTask(void *argument);
 void StartUartRxTask(void *argument);
 void StartSensorTask(void *argument);
 void StartDisplayTask(void *argument);
+void StartCfgTask(void *argument);
 void StartNetworkTask(void *argument);
 void StartWatchdogTask(void *argument);
 void ServiceTimerCallback(void *argument);
@@ -238,6 +259,8 @@ void MX_FREERTOS_Init(void) {
   /* creation of uartRxQueue */
   uartRxQueueHandle = osMessageQueueNew (1, sizeof(uint16_t), &uartRxQueue_attributes);
   displayQueueHandle = osMessageQueueNew(2, sizeof(EnvSample), &displayQueue_attributes);
+  cfgQueueHandle = osMessageQueueNew(4, sizeof(CfgRequest), &cfgQueue_attributes);
+  cfgResultQueueHandle = osMessageQueueNew(4, sizeof(CfgResult), &cfgResultQueue_attributes);
   uploadQueueHandle = osMessageQueueNew(2, sizeof(EnvSample), &uploadQueue_attributes);
   espCommandQueueHandle = osMessageQueueNew(4, sizeof(EspRequest), &espCommandQueue_attributes);
 
@@ -258,6 +281,7 @@ void MX_FREERTOS_Init(void) {
   /* creation of sensorTask */
   sensorTaskHandle = osThreadNew(StartSensorTask, NULL, &sensorTask_attributes);
   displayTaskHandle = osThreadNew(StartDisplayTask, NULL, &displayTask_attributes);
+  cfgTaskHandle = osThreadNew(StartCfgTask, NULL, &cfgTask_attributes);
   networkTaskHandle = osThreadNew(StartNetworkTask, NULL, &networkTask_attributes);
   watchdogTaskHandle = osThreadNew(StartWatchdogTask, NULL, &watchdogTask_attributes);
 
@@ -268,9 +292,9 @@ void MX_FREERTOS_Init(void) {
   systemEventsHandle = osEventFlagsNew(&systemEvents_attributes);
   /* USER CODE BEGIN RTOS_EVENTS */
   if (!i2cMutexHandle || !flashMutexHandle || !norMutexHandle || !rtcSampleSemHandle || !serviceTimerHandle ||
-      !key_log_queueHandle || !uartRxQueueHandle || !displayQueueHandle ||
+      !key_log_queueHandle || !uartRxQueueHandle || !displayQueueHandle || !cfgQueueHandle || !cfgResultQueueHandle ||
       !uploadQueueHandle || !espCommandQueueHandle || !systemEventsHandle || !defaultTaskHandle || !logTaskHandle ||
-      !uartRxTaskHandle || !sensorTaskHandle || !displayTaskHandle || !networkTaskHandle ||
+      !uartRxTaskHandle || !sensorTaskHandle || !displayTaskHandle || !cfgTaskHandle || !networkTaskHandle ||
       !watchdogTaskHandle)
       Error_Handler();
   /* add events, ... */
@@ -312,7 +336,11 @@ void StartDefaultTask(void *argument)
           record.released_at = osKernelGetTickCount();
           record.held_ticks = record.released_at - pressed_at;
 
-          if (record.held_ticks > KEY_LONG_TICKS)
+          if (record.held_ticks >= KEY_CALIB_TICKS)
+          {
+              Gui_RequestCalibration();
+          }
+          else if (record.held_ticks > KEY_LONG_TICKS)
           {
               HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin);
               osThreadFlagsSet(sensorTaskHandle, TVOC_ZERO_FLAG);
@@ -320,6 +348,7 @@ void StartDefaultTask(void *argument)
           else
           {
               BSP_StatusLed_Toggle();
+              Gui_NotifyKeyPress();
           }
           // 记录日志
           if (log_level >= LOG_LEVEL_INFO)
@@ -488,6 +517,9 @@ void StartSensorTask(void *argument)
 
     uint32_t base_pa = 0;
     uint32_t ags_start = HAL_GetTick();
+    uint32_t last_ags_tick = 0;
+    bool have_ags_value = false;
+    uint32_t last_rel_ppb = 0;
 
     uint32_t zero_offset = 0;
     uint32_t zero_start = 0;
@@ -674,6 +706,32 @@ void StartSensorTask(void *argument)
       memcpy(snapshot.lines[2], bmp_log.sensor_line, sizeof(snapshot.lines[2]));
       osMessageQueuePut(key_log_queueHandle, &bmp_log, 0, 0);
 
+      uint32_t ags_req = atomic_exchange(&ags_cmd_req, 0U);
+      if (ags_req == 1U || ags_req == 2U)
+      {
+          LockI2c();
+          HAL_StatusTypeDef cst = AGS10_ZeroCalibrate(ags_req == 2U);
+          osMutexRelease(i2cMutexHandle);
+          if (cst == HAL_OK)
+          {
+              AppConfig cfg;
+              Settings_Get(&cfg);
+              if (cfg.ags_zero_r0 != 0U)
+              {
+                  cfg.ags_zero_r0 = 0U;
+                  (void)Settings_Put(&cfg);
+              }
+          }
+          zero_offset = 0;
+          last_ags_tick = HAL_GetTick();
+          KeyRecord msg = {0};
+          snprintf(msg.sensor_line, sizeof(msg.sensor_line),
+                   "AGS10 %s: %s\r\n",
+                   ags_req == 2U ? "FACTORY_RST" : "ZERO_CAL",
+                   cst == HAL_OK ? "OK" : "ERR");
+          osMessageQueuePut(key_log_queueHandle, &msg, 0, 0);
+      }
+
       uint32_t elapsed = HAL_GetTick() - ags_start;
       if (osThreadFlagsWait(TVOC_ZERO_FLAG, osFlagsWaitAny, 0) == TVOC_ZERO_FLAG)
       {
@@ -686,77 +744,115 @@ void StartSensorTask(void *argument)
           }
       }
 
-
-
-      if (elapsed >= 120000U)
+      /* Read resistance periodically or on request (minimum 2s gap before next TVOC read) */
+      if (ags_req == 3U)
       {
+          uint32_t res_x100 = 0;
           LockI2c();
-          HAL_StatusTypeDef status = AGS10_StartRead();
+          HAL_StatusTypeDef rst = AGS10_ReadResistance(&res_x100);
           osMutexRelease(i2cMutexHandle);
-          osDelay(2000);
-
-          uint32_t ppb = 0;
-          if (status == HAL_OK)
+          last_ags_tick = HAL_GetTick();
+          if (rst == HAL_OK) ags_last_res_x100 = res_x100;
+          KeyRecord msg = {0};
+          snprintf(msg.sensor_line, sizeof(msg.sensor_line),
+                   "AGS10 diag: frame=%02X %02X %02X %02X %02X raw=%lu R=%lu.%lu kOhm (%s)\r\n",
+                   ags_last_frame[0], ags_last_frame[1], ags_last_frame[2],
+                   ags_last_frame[3], ags_last_frame[4],
+                   (unsigned long)ags_last_ppb,
+                   (unsigned long)(ags_last_res_x100 / 10U),
+                   (unsigned long)(ags_last_res_x100 % 10U),
+                   rst == HAL_OK ? "OK" : "R_ERR");
+          osMessageQueuePut(key_log_queueHandle, &msg, 0, 0);
+      }
+      else if (elapsed >= 120000U)
+      {
+          uint32_t now_tick = HAL_GetTick();
+          if (last_ags_tick == 0U || (now_tick - last_ags_tick) >= 2000U)
           {
+              last_ags_tick = now_tick;
               LockI2c();
-              status = AGS10_GetTvoc(&ppb);
+              HAL_StatusTypeDef status = AGS10_StartRead();
               osMutexRelease(i2cMutexHandle);
-          }
+              osDelay(40);
 
-          if (calibrating)
-          {
-              if (HAL_GetTick() - zero_start < 30000U)
+              uint32_t ppb = 0;
+              uint8_t raw_f[5] = {0};
+              if (status == HAL_OK)
               {
-                  if (status == HAL_OK)
+                  LockI2c();
+                  status = AGS10_GetTvocRaw(&ppb, raw_f);
+                  osMutexRelease(i2cMutexHandle);
+                  memcpy(ags_last_frame, raw_f, sizeof(raw_f));
+              }
+
+              if (calibrating)
+              {
+                  if (HAL_GetTick() - zero_start < 30000U)
                   {
-                      zero_sum += ppb;
-                      zero_count++;
+                      if (status == HAL_OK)
+                      {
+                          zero_sum += ppb;
+                          zero_count++;
+                      }
                   }
+                  else
+                  {
+                      if (zero_count >= 10U)
+                      {
+                          zero_offset = (zero_sum + zero_count / 2U) / zero_count;
+                      }
+                      calibrating = false;
+
+                      KeyRecord message = {0};
+                      snprintf(message.sensor_line, sizeof(message.sensor_line),
+                              "ZERO %s: samples=%lu offset=%lu ppb\r\n",
+                              zero_count >= 10U ? "OK" : "FAIL",
+                              (unsigned long)zero_count, (unsigned long)zero_offset);
+                      osMessageQueuePut(key_log_queueHandle, &message, 0, 0);
+                  }
+              }
+
+              KeyRecord tvoc_log = {0};
+              if (status == HAL_OK)
+              {
+                ags_last_ppb = ppb;
+                uint32_t relative_ppb = (ppb > zero_offset) ? ppb - zero_offset : 0U;
+                last_rel_ppb = relative_ppb;
+                have_ags_value = true;
+                snapshot.tvoc = relative_ppb;
+                snapshot.valid |= 8U;
+                uint16_t threshold = Settings_LoadThreshold();
+
+                snprintf(tvoc_log.sensor_line, sizeof(tvoc_log.sensor_line),
+                        "AGS10 raw=%lu rel=%lu ppb%s\r\n",
+                        (unsigned long)ppb, (unsigned long)relative_ppb,
+                        calibrating ? " [CAL]" : relative_ppb > threshold ? " [HIGH]" : "");
               }
               else
               {
-                  if (zero_count >= 10U)
-                  {
-                      zero_offset = (zero_sum + zero_count / 2U) / zero_count;
-                  }
-                  calibrating = false;
-
-                  KeyRecord message = {0};
-                  snprintf(message.sensor_line, sizeof(message.sensor_line),
-                          "ZERO %s: samples=%lu offset=%lu ppb\r\n",
-                          zero_count >= 10U ? "OK" : "FAIL",
-                          (unsigned long)zero_count, (unsigned long)zero_offset);
-                  osMessageQueuePut(key_log_queueHandle, &message, 0, 0);
+                  snprintf(tvoc_log.sensor_line, sizeof(tvoc_log.sensor_line),
+                          "AGS10: %s\r\n",
+                          status == HAL_BUSY ? "busy" : "read failed");
               }
+              memcpy(snapshot.lines[3], tvoc_log.sensor_line, sizeof(snapshot.lines[3]));
+              osMessageQueuePut(key_log_queueHandle, &tvoc_log, 0, 0);
           }
-
-          KeyRecord tvoc_log = {0};
-          if (status == HAL_OK)
+          else if (have_ags_value)
           {
-            uint32_t relative_ppb = (ppb > zero_offset) ? ppb - zero_offset : 0U;
-            snapshot.tvoc = relative_ppb;
-            snapshot.valid |= 8U;
-            uint16_t threshold = Settings_LoadThreshold();
-
-            snprintf(tvoc_log.sensor_line, sizeof(tvoc_log.sensor_line),
-                    "AGS10 raw=%lu rel=%lu ppb%s\r\n",
-                    (unsigned long)ppb, (unsigned long)relative_ppb,
-                    calibrating ? " [CAL]" : relative_ppb > threshold ? " [HIGH]" : "");
-
+              snapshot.tvoc = last_rel_ppb;
+              snapshot.valid |= 8U;
           }
-          else
-          {
-              snprintf(tvoc_log.sensor_line, sizeof(tvoc_log.sensor_line),
-                      "AGS10: %s\r\n",
-                      status == HAL_BUSY ? "busy" : "read failed");
-          }
-          memcpy(snapshot.lines[3], tvoc_log.sensor_line, sizeof(snapshot.lines[3]));
-          osMessageQueuePut(key_log_queueHandle, &tvoc_log, 0, 0);
       }
       else
       {
           strcpy(snapshot.lines[3], "AGS10: warming up");
       }
+      atomic_store(&st_aht10, (snapshot.valid & 1U) ? 1U : 0U);
+      atomic_store(&st_bh1750, (snapshot.valid & 2U) ? 1U : 0U);
+      atomic_store(&st_bmp280, (snapshot.valid & 4U) ? 1U : 0U);
+      if (elapsed < 120000U || calibrating) atomic_store(&st_ags10, 2U);
+      else atomic_store(&st_ags10, (snapshot.valid & 8U) ? 1U : 0U);
+
       QueueSample(displayQueueHandle, &snapshot);
       QueueSample(uploadQueueHandle, &snapshot);
       uint16_t registers[] = {snapshot.valid, (uint16_t)snapshot.temperature,
@@ -774,24 +870,88 @@ void StartSensorTask(void *argument)
 void StartDisplayTask(void *argument)
 {
   /* USER CODE BEGIN StartDisplayTask */
-  EnvSample sample;
+  (void)argument;
+  Gui_RunTask();
+  /* USER CODE END StartDisplayTask */
+}
+
+void StartCfgTask(void *argument)
+{
+  (void)argument;
+
+  /* Probe external NOR Flash once for Device Info page */
+  osMutexAcquire(norMutexHandle, osWaitForever);
+  uint32_t jedec = Nor_Id();
+  osMutexRelease(norMutexHandle);
+  atomic_store(&st_nor, (jedec != 0U && jedec != 0xFFFFFFU) ? 1U : 0U);
+
+  AppConfig prev;
+  Settings_Get(&prev);
+
+  CfgRequest req;
   for (;;)
   {
-    if (osMessageQueueGet(displayQueueHandle, &sample, NULL, 5000U) != osOK)
-        continue;
-    if (osThreadFlagsWait(DISPLAY_TEST_FLAG, osFlagsWaitAny, 0) == DISPLAY_TEST_FLAG)
-        Display_Test();
-    if (!EnvUpdate_Draw())
+    if (osMessageQueueGet(cfgQueueHandle, &req, NULL, osWaitForever) != osOK)
+      continue;
+
+    CfgResult res = { .op = req.op, .ok = false };
+    switch (req.op)
     {
-        for (unsigned row = 0; row < 4; row++)
-            Display_SensorLine(row, sample.lines[row]);
-        char voltage[32];
-        snprintf(voltage, sizeof(voltage), "Battery: %lu mV", (unsigned long)sample.voltage);
-        Display_SensorLine(4, voltage);
+    case CFG_OP_SAVE_CONFIG:
+    {
+      bool mb_changed = (req.config.modbus_baud != prev.modbus_baud) ||
+                        (req.config.modbus_address != prev.modbus_address);
+      res.ok = Settings_Put(&req.config);
+      if (res.ok)
+      {
+        log_level = (LogLevel)req.config.log_level;
+        if (mb_changed || Modbus_Enabled())
+          (void)Modbus_Configure(req.config.modbus_baud, req.config.modbus_address);
+        prev = req.config;
+      }
+      break;
     }
-    osEventFlagsSet(systemEventsHandle, DISPLAY_READY | HEALTH_DISPLAY);
+    case CFG_OP_SET_DATETIME:
+    {
+      RTC_TimeTypeDef t = {0};
+      RTC_DateTypeDef d = {0};
+      t.Hours = req.dt.hour;
+      t.Minutes = req.dt.minute;
+      t.Seconds = 0;
+      t.DayLightSaving = RTC_DAYLIGHTSAVING_NONE;
+      t.StoreOperation = RTC_STOREOPERATION_RESET;
+      d.Year = (uint8_t)(req.dt.year >= 2000U ? req.dt.year - 2000U : 26U);
+      d.Month = req.dt.month;
+      d.Date = req.dt.day;
+      d.WeekDay = RTC_WEEKDAY_MONDAY;
+      HAL_PWR_EnableBkUpAccess();
+      res.ok = (HAL_RTC_SetTime(&hrtc, &t, RTC_FORMAT_BIN) == HAL_OK) &&
+               (HAL_RTC_SetDate(&hrtc, &d, RTC_FORMAT_BIN) == HAL_OK);
+      if (res.ok) HAL_RTCEx_BKUPWrite(&hrtc, RTC_BKP_DR0, 0xA5U);
+      break;
+    }
+    case CFG_OP_RESET_DEFAULTS:
+      res.ok = Settings_ResetDefaults();
+      if (res.ok)
+      {
+        Settings_Get(&prev);
+        log_level = (LogLevel)prev.log_level;
+        if (Modbus_Enabled())
+          (void)Modbus_Configure(prev.modbus_baud, prev.modbus_address);
+      }
+      break;
+    case CFG_OP_REQUEST_OTA:
+      res.ok = EnvUpdate_Request();
+      break;
+    case CFG_OP_REBOOT:
+      osDelay(120);
+      NVIC_SystemReset();
+      break;
+    default:
+      break;
+    }
+    osMessageQueuePut(cfgResultQueueHandle, &res, 0U, 50U);
   }
-  /* USER CODE END StartDisplayTask */
 }
 
 void StartNetworkTask(void *argument)
@@ -905,6 +1065,98 @@ void EnvImage_Unlock(void)
 {
     osMutexRelease(flashMutexHandle);
 }
+
+bool AppBridge_SubmitConfig(const CfgRequest *req)
+{
+    if (!req || !cfgQueueHandle) return false;
+    return osMessageQueuePut(cfgQueueHandle, req, 0U, 20U) == osOK;
+}
+
+bool AppBridge_PollConfigResult(CfgResult *res)
+{
+    if (!res || !cfgResultQueueHandle) return false;
+    return osMessageQueueGet(cfgResultQueueHandle, res, NULL, 0U) == osOK;
+}
+
+void AppBridge_GetDateTime(AppDateTime *dt)
+{
+    if (!dt) return;
+    RTC_TimeTypeDef t = {0};
+    RTC_DateTypeDef d = {0};
+    HAL_RTC_GetTime(&hrtc, &t, RTC_FORMAT_BIN);
+    HAL_RTC_GetDate(&hrtc, &d, RTC_FORMAT_BIN);
+    dt->year   = (uint16_t)(2000U + d.Year);
+    dt->month  = d.Month ? d.Month : 1U;
+    dt->day    = d.Date ? d.Date : 1U;
+    dt->hour   = t.Hours;
+    dt->minute = t.Minutes;
+}
+
+void AppBridge_GetSystemInfo(AppSystemInfo *info)
+{
+    if (!info) return;
+    memset(info, 0, sizeof(*info));
+    info->uptime_ms = HAL_GetTick();
+    info->free_heap_bytes = (uint32_t)xPortGetFreeHeapSize();
+    info->modbus_enabled = Modbus_Enabled() ? 1U : 0U;
+    Modbus_GetStats(&info->modbus_frames, &info->modbus_errors);
+    info->net_status = (uint8_t)EnvNetwork_Status();
+    info->ota_status = (uint8_t)EnvUpdate_Status();
+    info->ota_percent = (uint8_t)EnvUpdate_Progress();
+    info->fw_version = (uint8_t)ENV_FW_VERSION;
+    info->sensor_aht10 = (uint8_t)atomic_load(&st_aht10);
+    info->sensor_bh1750 = (uint8_t)atomic_load(&st_bh1750);
+    info->sensor_bmp280 = (uint8_t)atomic_load(&st_bmp280);
+    info->sensor_ags10 = (uint8_t)atomic_load(&st_ags10);
+    info->nor_ok = (uint8_t)atomic_load(&st_nor);
+    if (info->net_status == 2U || info->net_status == 3U) info->esp_ok = 1U;
+    else if (info->net_status == 1U) info->esp_ok = 2U;
+    else info->esp_ok = 0U;
+
+    /* Compute CPU utilization via FreeRTOS idle task runtime counter delta */
+    static uint32_t prev_total, prev_idle;
+    static uint8_t last_cpu;
+    static TaskStatus_t tasks[12];
+    uint32_t total = 0U;
+    UBaseType_t count = uxTaskGetSystemState(tasks, 12, &total);
+    uint32_t idle = 0U;
+    for (UBaseType_t i = 0; i < count; i++)
+    {
+        if (strcmp(tasks[i].pcTaskName, "IDLE") == 0)
+        {
+            idle = tasks[i].ulRunTimeCounter;
+            break;
+        }
+    }
+    uint32_t dt_total = total - prev_total;
+    uint32_t dt_idle = idle - prev_idle;
+    if (dt_total > 100U)
+    {
+        uint32_t busy = (dt_total > dt_idle) ? (dt_total - dt_idle) : 0U;
+        uint32_t pct = (uint32_t)((uint64_t)busy * 100U / dt_total);
+        if (pct > 100U) pct = 100U;
+        last_cpu = (uint8_t)pct;
+        prev_total = total;
+        prev_idle = idle;
+    }
+    info->cpu_percent = last_cpu;
+}
+
+void AppBridge_MarkDisplayHealth(void)
+{
+    osEventFlagsSet(systemEventsHandle, DISPLAY_READY | HEALTH_DISPLAY);
+}
+
+bool AppBridge_PollDisplaySample(EnvSample *sample)
+{
+    if (!sample || !displayQueueHandle) return false;
+    return osMessageQueueGet(displayQueueHandle, sample, NULL, 0U) == osOK;
+}
+
+bool AppBridge_TakeLcdTestRequest(void)
+{
+    return osThreadFlagsWait(DISPLAY_TEST_FLAG, osFlagsWaitAny, 0U) == DISPLAY_TEST_FLAG;
+}
 //周期采集
 void HAL_RTCEx_WakeUpTimerEventCallback(RTC_HandleTypeDef *hrtc)
 {
@@ -944,7 +1196,7 @@ static void RunCommand(const char *line)
 
     if (strcmp(line, "help") == 0)
     {
-        result.reply = "help | loglv 0..3 | save | status | stacks | cpu | sync | i2cscan | lcd | lcdtest | esp | nor | outbox | append | last | modbus | ota | sensor | reboot\r\n";
+        result.reply = "help | loglv 0..3 | save | status | stacks | cpu | sync | lvmem | i2cscan | lcd | lcdtest | calib | esp | nor | outbox | append | last | modbus | ota | sensor | reboot\r\n";
     }
     else if (strcmp(line, "reboot") == 0)
     {
@@ -1046,6 +1298,17 @@ static void RunCommand(const char *line)
                  (unsigned long)sample_dropped, (unsigned long)sample_irq_dropped,
                  (unsigned long)max_i2c_wait, EnvNetwork_Status(), EnvUpdate_Status());
     }
+    else if (strcmp(line, "lvmem") == 0)
+    {
+        GuiMemoryStats s = Gui_GetMemoryStats();
+        if (!s.total)
+            result.reply = "LVGL not ready\r\n";
+        else
+            snprintf(result.sensor_line, sizeof(result.sensor_line),
+                     "LVGL total=%lu free=%lu peak=%lu largest=%lu frag=%u%%\r\n",
+                     (unsigned long)s.total, (unsigned long)s.free_bytes,
+                     (unsigned long)s.peak, (unsigned long)s.largest, (unsigned)s.frag_pct);
+    }
     else if (strcmp(line, "cpu") == 0)
     {
         static TaskStatus_t tasks[12];
@@ -1077,9 +1340,37 @@ static void RunCommand(const char *line)
         stress_errors = 0;
         result.reply = "RXTEST READY\r\n";
     }
+    else if (strcmp(line, "calib") == 0)
+    {
+        Gui_RequestCalibration();
+        result.reply = "Touch calibration scheduled\r\n";
+    }
+    else if (strcmp(line, "ags") == 0)
+    {
+        atomic_store(&ags_cmd_req, 3U);
+        result.reply = "AGS10 diag scheduled\r\n";
+    }
+    else if (strcmp(line, "agszero") == 0)
+    {
+        atomic_store(&ags_cmd_req, 1U);
+        result.reply = "AGS10 zero-cal scheduled\r\n";
+    }
+    else if (strcmp(line, "agsrst") == 0)
+    {
+        atomic_store(&ags_cmd_req, 2U);
+        result.reply = "AGS10 factory reset scheduled\r\n";
+    }
     else if (strcmp(line, "save") == 0)
     {
-        result.reply = Settings_SaveLevel(log_level) ? "settings saved\r\n" : "ERR: flash\r\n";
+        AppConfig cfg;
+        Settings_Get(&cfg);
+        cfg.log_level = (uint8_t)log_level;
+        if (Modbus_Enabled())
+        {
+            cfg.modbus_baud = Modbus_GetBaud();
+            cfg.modbus_address = Modbus_GetAddress();
+        }
+        result.reply = Settings_Put(&cfg) ? "settings saved\r\n" : "ERR: flash\r\n";
     }
     else if (strcmp(line, "status") == 0)
     {
@@ -1091,11 +1382,13 @@ static void RunCommand(const char *line)
     else if (strcmp(line, "stacks") == 0)
     {
         snprintf(result.sensor_line, sizeof(result.sensor_line),
-                 "stack min free bytes: key=%lu log=%lu rx=%lu sensor=%lu\r\n",
+                 "stack free B: key=%lu log=%lu rx=%lu sen=%lu gui=%lu cfg=%lu\r\n",
                  (unsigned long)osThreadGetStackSpace(defaultTaskHandle),
                  (unsigned long)osThreadGetStackSpace(logTaskHandle),
                  (unsigned long)osThreadGetStackSpace(uartRxTaskHandle),
-                 (unsigned long)osThreadGetStackSpace(sensorTaskHandle));
+                 (unsigned long)osThreadGetStackSpace(sensorTaskHandle),
+                 (unsigned long)osThreadGetStackSpace(displayTaskHandle),
+                 (unsigned long)osThreadGetStackSpace(cfgTaskHandle));
     }
     else if (strcmp(line, "lcd") == 0)
     {

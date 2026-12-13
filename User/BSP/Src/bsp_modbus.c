@@ -9,18 +9,29 @@ static volatile unsigned used, pending_size;
 static volatile bool discard;
 static volatile uint32_t last_byte;
 static uint32_t frame_cycles, invalid_gap_cycles;
+static uint32_t active_baud = 9600U;
+static uint8_t active_address = 1U;
+static volatile uint32_t stat_frames;
+static volatile uint32_t stat_errors;
 
 bool Modbus_Enabled(void) { return uart.Instance != NULL; }
+uint32_t Modbus_GetBaud(void) { return active_baud; }
+uint8_t Modbus_GetAddress(void) { return active_address; }
+void Modbus_GetStats(uint32_t *frames, uint32_t *errors)
+{
+    if (frames) *frames = stat_frames;
+    if (errors) *errors = stat_errors;
+}
 
 bool Modbus_Enable(void)
 {
     if (Modbus_Enabled()) return true;
-    return Modbus_Configure(9600U, 1);
+    return Modbus_Configure(active_baud, active_address);
 }
 
 bool Modbus_Configure(uint32_t baud, uint8_t address)
 {
-    if ((baud != 9600U && baud != 19200U && baud != 38400U && baud != 115200U) ||
+    if ((baud != 4800U && baud != 9600U && baud != 19200U && baud != 38400U && baud != 115200U) ||
         address < 1 || address > 247) return false;
     HAL_NVIC_DisableIRQ(USART6_IRQn);
     if (Modbus_Enabled()) HAL_UART_DeInit(&uart);
@@ -49,6 +60,8 @@ bool Modbus_Configure(uint32_t baud, uint8_t address)
         return false;
     }
     __HAL_UART_CLEAR_OREFLAG(&uart);
+    active_baud = baud;
+    active_address = address;
     Modbus_SetAddress(address);
     HAL_NVIC_ClearPendingIRQ(USART6_IRQn);
     HAL_NVIC_SetPriority(USART6_IRQn, 6, 0);
@@ -63,6 +76,10 @@ static void EndFrame(void)
     {
         memcpy(pending, incoming, used);
         pending_size = used;
+    }
+    else if (used && discard)
+    {
+        stat_errors++;
     }
     used = 0;
     discard = false;
@@ -98,6 +115,10 @@ void Modbus_Service(void)
     if (length)
     {
         length = Modbus_Reply(request, length, reply, Battery_Millivolts());
-        if (length) HAL_UART_Transmit(&uart, reply, length, 100);
+        if (length)
+        {
+            stat_frames++;
+            HAL_UART_Transmit(&uart, reply, length, 100);
+        }
     }
 }

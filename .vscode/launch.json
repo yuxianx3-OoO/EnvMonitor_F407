@@ -1,0 +1,37 @@
+{
+    "configurations": [
+        {
+            "name": "EnvMonitor_F407 (Boot + App)",
+            "type": "stlinkgdbtarget",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "preBuild": "${command:st-stm32-ide-debug-launch.build}",
+            "runEntry": "main",
+            "imagesAndSymbols": [
+                {
+                    "imageFileName": "${workspaceFolder}/build/Debug/EnvMonitor_Boot.elf",
+                    "symbolFileName": ""
+                },
+                {
+                    "imageFileName": "${workspaceFolder}/build/Debug/EnvMonitor_F407.elf",
+                    "symbolFileName": "${workspaceFolder}/build/Debug/EnvMonitor_F407.elf"
+                }
+            ],
+            "verbose": false
+        },
+        {
+            "name": "EnvMonitor_F407 WiFi-V2",
+            "type": "stlinkgdbtarget",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "preBuild": "${command:st-stm32-ide-debug-launch.build}",
+            "runEntry": "main",
+            "imagesAndSymbols": [
+                {
+                    "imageFileName": "${workspaceFolder}/build/Debug/EnvMonitor_F407.elf"
+                }
+            ],
+            "verbose": false
+        }
+    ]
+}

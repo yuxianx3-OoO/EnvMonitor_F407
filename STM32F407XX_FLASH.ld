@@ -57,7 +57,7 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 128K
 CCMRAM (xrw)      : ORIGIN = 0x10000000, LENGTH = 64K
-FLASH (rx)      : ORIGIN = DEFINED(env_app_slot) ? 0x08020000 : 0x08000000, LENGTH = 128K
+FLASH (rx)      : ORIGIN = DEFINED(env_app_slot) ? 0x08020000 : 0x08000000, LENGTH = DEFINED(env_app_slot) ? 256K : 32K
 }
 
 /* Highest address of the user mode stack */
@@ -167,6 +167,16 @@ SECTIONS
     . = ALIGN(4);
     _eccmram = .;       /* create a global symbol at ccmram end */
   } >CCMRAM AT> FLASH
+
+  .ccmbss (NOLOAD) :
+  {
+    . = ALIGN(4);
+    _sccmbss = .;
+    *(.ccmbss)
+    *(.ccmbss*)
+    . = ALIGN(4);
+    _eccmbss = .;
+  } >CCMRAM
 
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);

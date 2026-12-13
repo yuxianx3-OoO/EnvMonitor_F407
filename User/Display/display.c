@@ -19,8 +19,9 @@ static char previous[5][64];
 static DMA_HandleTypeDef fill_dma;
 static uint16_t fill_color;
 static int dma_ready;
+static bool backlight_on;
 
-static void Window(unsigned left, unsigned top, unsigned right, unsigned bottom)
+void Display_SetWindow(unsigned left, unsigned top, unsigned right, unsigned bottom)
 {
     LCD_COMMAND = 0x2A;
     LCD_DATA = left >> 8;
@@ -33,6 +34,27 @@ static void Window(unsigned left, unsigned top, unsigned right, unsigned bottom)
     LCD_DATA = bottom >> 8;
     LCD_DATA = bottom & 255U;
     LCD_COMMAND = 0x2C;
+}
+
+volatile uint16_t *Display_DataReg(void)
+{
+    return (volatile uint16_t *)0x6C000080UL;
+}
+
+void Display_SetBacklight(bool on)
+{
+    backlight_on = on;
+    HAL_GPIO_WritePin(LCD_BL_GPIO_Port, LCD_BL_Pin, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+bool Display_IsBacklightOn(void)
+{
+    return backlight_on;
+}
+
+static void Window(unsigned left, unsigned top, unsigned right, unsigned bottom)
+{
+    Display_SetWindow(left, top, right, bottom);
 }
 
 static void Fill(unsigned left, unsigned top, unsigned width, unsigned height, uint16_t color)
@@ -104,6 +126,11 @@ void Display_Init(void)
     controller = (LCD_DATA & 255U) << 8;
     controller |= LCD_DATA & 255U;
     if (controller != 0x9341) return;
+    /* Enable FSMC extended mode on NE4 so reads stay slow while writes use faster timing */
+    FSMC_Bank1->BTCR[6] |= FSMC_BCR1_EXTMOD;
+    FSMC_Bank1E->BWTR[6] = (2U << FSMC_BWTR1_ADDSET_Pos) |
+                           (8U << FSMC_BWTR1_DATAST_Pos) |
+                           (0U << FSMC_BWTR1_ACCMOD_Pos);
     fill_dma.Instance = DMA2_Stream1;
     fill_dma.Init.Channel = DMA_CHANNEL_0;
     fill_dma.Init.Direction = DMA_MEMORY_TO_MEMORY;
@@ -129,7 +156,7 @@ void Display_Init(void)
     for (unsigned col = 0; title[col]; col++) Glyph(8 + 7 * col, 8, title[col], 0x07FF);
     Display_Line(8, 28, 230, 28, 0x07FF);
     Display_Ota(OTA_IDLE, 0, 0);
-    HAL_GPIO_WritePin(LCD_BL_GPIO_Port, LCD_BL_Pin, GPIO_PIN_SET);
+    Display_SetBacklight(true);
 }
 
 void Display_SensorLine(unsigned row, const char *line)

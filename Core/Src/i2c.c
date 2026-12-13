@@ -21,7 +21,44 @@
 #include "i2c.h"
 
 /* USER CODE BEGIN 0 */
+static void I2cDelayUs(uint32_t us)
+{
+  uint32_t start = DWT->CYCCNT;
+  uint32_t ticks = us * (SystemCoreClock / 1000000U);
+  while ((DWT->CYCCNT - start) < ticks) {}
+}
 
+/* Release any I2C slave holding SDA low after an SWD/watchdog reset mid-transfer */
+static void I2cBusRecover(GPIO_TypeDef *port, uint16_t scl, uint16_t sda)
+{
+  GPIO_InitTypeDef io = {0};
+  HAL_GPIO_WritePin(port, scl | sda, GPIO_PIN_SET);
+  io.Pin = scl | sda;
+  io.Mode = GPIO_MODE_OUTPUT_OD;
+  io.Pull = GPIO_PULLUP;
+  io.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(port, &io);
+
+  I2cDelayUs(50);
+  for (unsigned i = 0; i < 9U; i++)
+  {
+    if (HAL_GPIO_ReadPin(port, sda) == GPIO_PIN_SET)
+      break;
+    HAL_GPIO_WritePin(port, scl, GPIO_PIN_RESET);
+    I2cDelayUs(50);
+    HAL_GPIO_WritePin(port, scl, GPIO_PIN_SET);
+    I2cDelayUs(50);
+  }
+  /* Generate STOP condition: SCL low -> SDA low -> SCL high -> SDA high */
+  HAL_GPIO_WritePin(port, scl, GPIO_PIN_RESET);
+  I2cDelayUs(50);
+  HAL_GPIO_WritePin(port, sda, GPIO_PIN_RESET);
+  I2cDelayUs(50);
+  HAL_GPIO_WritePin(port, scl, GPIO_PIN_SET);
+  I2cDelayUs(50);
+  HAL_GPIO_WritePin(port, sda, GPIO_PIN_SET);
+  I2cDelayUs(50);
+}
 /* USER CODE END 0 */
 
 I2C_HandleTypeDef hi2c1;
@@ -93,7 +130,8 @@ void HAL_I2C_MspInit(I2C_HandleTypeDef* i2cHandle)
   if(i2cHandle->Instance==I2C1)
   {
   /* USER CODE BEGIN I2C1_MspInit 0 */
-
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    I2cBusRecover(GPIOB, GPIO_PIN_8, GPIO_PIN_9);
   /* USER CODE END I2C1_MspInit 0 */
 
     __HAL_RCC_GPIOB_CLK_ENABLE();
@@ -117,7 +155,8 @@ void HAL_I2C_MspInit(I2C_HandleTypeDef* i2cHandle)
   else if(i2cHandle->Instance==I2C2)
   {
   /* USER CODE BEGIN I2C2_MspInit 0 */
-
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    I2cBusRecover(GPIOB, GPIO_PIN_10, GPIO_PIN_11);
   /* USER CODE END I2C2_MspInit 0 */
 
     __HAL_RCC_GPIOB_CLK_ENABLE();

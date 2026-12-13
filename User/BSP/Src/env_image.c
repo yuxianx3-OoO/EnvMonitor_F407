@@ -32,22 +32,59 @@ uint32_t EnvImage_Crc(uint32_t crc, const void *data, size_t size)
     return ~crc;
 }
 
+static bool RegionInfo(uint32_t base, uint32_t *first_sector, uint32_t *nb_sectors, uint32_t *region_size)
+{
+    switch (base)
+    {
+    case ENV_LOG0_BASE:
+        *first_sector = FLASH_SECTOR_2;
+        *nb_sectors = 1U;
+        *region_size = ENV_LOG_SIZE;
+        return true;
+    case ENV_LOG1_BASE:
+        *first_sector = FLASH_SECTOR_3;
+        *nb_sectors = 1U;
+        *region_size = ENV_LOG_SIZE;
+        return true;
+    case ENV_APP_BASE:
+        *first_sector = FLASH_SECTOR_5;
+        *nb_sectors = 2U;
+        *region_size = ENV_IMAGE_SIZE;
+        return true;
+    case ENV_STAGE_BASE:
+        *first_sector = FLASH_SECTOR_7;
+        *nb_sectors = 2U;
+        *region_size = ENV_IMAGE_SIZE;
+        return true;
+    case ENV_BACKUP_BASE:
+        *first_sector = FLASH_SECTOR_9;
+        *nb_sectors = 2U;
+        *region_size = ENV_IMAGE_SIZE;
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool EnvImage_Erase(uint32_t base)
 {
-    if (base < ENV_APP_BASE || base > ENV_LOG1_BASE || (base & (ENV_IMAGE_SIZE - 1U)))
+    uint32_t first_sector, nb_sectors, region_size;
+    if (!RegionInfo(base, &first_sector, &nb_sectors, &region_size))
         return false;
-    FLASH_EraseInitTypeDef erase = {
-        .TypeErase = FLASH_TYPEERASE_SECTORS, .VoltageRange = FLASH_VOLTAGE_RANGE_3,
-        .Sector = FLASH_SECTOR_5 + (base - ENV_APP_BASE) / ENV_IMAGE_SIZE, .NbSectors = 1
-    };
     uint32_t error;
     EnvImage_Lock();
     bool okay = HAL_FLASH_Unlock() == HAL_OK;
-    if (okay)
+    for (uint32_t i = 0; okay && i < nb_sectors; i++)
     {
+        FLASH_EraseInitTypeDef erase = {
+            .TypeErase = FLASH_TYPEERASE_SECTORS, .VoltageRange = FLASH_VOLTAGE_RANGE_3,
+            .Sector = first_sector + i, .NbSectors = 1
+        };
         __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP | FLASH_FLAG_OPERR | FLASH_FLAG_WRPERR |
                                FLASH_FLAG_PGAERR | FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+        IWDG->KR = 0xAAAAU;
         okay = HAL_FLASHEx_Erase(&erase, &error) == HAL_OK;
+        IWDG->KR = 0xAAAAU;
     }
     HAL_FLASH_Lock();
     EnvImage_Unlock();
@@ -56,8 +93,9 @@ bool EnvImage_Erase(uint32_t base)
 
 bool EnvImage_Write(uint32_t base, uint32_t offset, const void *data, size_t size)
 {
-    if (base < ENV_APP_BASE || base > ENV_LOG1_BASE || (base & (ENV_IMAGE_SIZE - 1U)) ||
-        (offset & 3U) || !data || !size || offset >= ENV_IMAGE_SIZE || size > ENV_IMAGE_SIZE - offset)
+    uint32_t first_sector, nb_sectors, region_size;
+    if (!RegionInfo(base, &first_sector, &nb_sectors, &region_size) ||
+        (offset & 3U) || !data || !size || offset >= region_size || size > region_size - offset)
         return false;
     EnvImage_Lock();
     const uint8_t *bytes = data;
@@ -124,7 +162,7 @@ static bool Scan(EnvImageState *state, uint32_t *base, uint32_t next[2])
     for (unsigned sector = 0; sector < 2; ++sector)
     {
         next[sector] = 0;
-        for (uint32_t offset = 0; offset + sizeof(*state) <= ENV_IMAGE_SIZE; offset += sizeof(*state))
+        for (uint32_t offset = 0; offset + sizeof(*state) <= ENV_LOG_SIZE; offset += sizeof(*state))
         {
             const EnvImageState *entry = (const void *)(sectors[sector] + offset);
             if (entry->sequence == UINT32_MAX && entry->commit == UINT32_MAX) break;
@@ -155,7 +193,7 @@ bool EnvImage_Save(EnvImageState *state)
     uint32_t base = ENV_LOG0_BASE, next[2];
     state->sequence = Scan(&latest, &base, next) ? latest.sequence + 1U : 1U;
     unsigned slot = base == ENV_LOG1_BASE;
-    if (next[slot] + sizeof(*state) > ENV_IMAGE_SIZE)
+    if (next[slot] + sizeof(*state) > ENV_LOG_SIZE)
     {
         slot ^= 1U;
         base = slot ? ENV_LOG1_BASE : ENV_LOG0_BASE;
