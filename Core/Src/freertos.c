@@ -40,7 +40,7 @@
 #include "rtc.h"
 #include "display.h"
 #include "bsp_settings.h"
-#include "bsp_esp.h"
+#include "eth_net.h"
 #include "bsp_nor.h"
 #include "bsp_modbus.h"
 #include "modbus_rtu.h"
@@ -160,7 +160,7 @@ const osThreadAttr_t cfgTask_attributes = {
 };
 osThreadId_t networkTaskHandle;
 const osThreadAttr_t networkTask_attributes = {
-  .name = "networkTask", .stack_size = 768 * 4, .priority = osPriorityNormal
+  .name = "networkTask", .stack_size = 1280 * 4, .priority = osPriorityNormal
 };
 osThreadId_t watchdogTaskHandle;
 const osThreadAttr_t watchdogTask_attributes = {
@@ -173,8 +173,6 @@ const osMessageQueueAttr_t cfgQueue_attributes = { .name = "cfgQueue" };
 osMessageQueueId_t cfgResultQueueHandle;
 const osMessageQueueAttr_t cfgResultQueue_attributes = { .name = "cfgResultQueue" };
 osMessageQueueId_t uploadQueueHandle;
-osMessageQueueId_t espCommandQueueHandle;
-const osMessageQueueAttr_t espCommandQueue_attributes = { .name = "espCommandQueue" };
 const osMessageQueueAttr_t uploadQueue_attributes = { .name = "uploadQueue" };
 osMutexId_t i2cMutexHandle;
 const osMutexAttr_t i2cMutex_attributes = { .name = "i2cMutex", .attr_bits = osMutexPrioInherit };
@@ -262,7 +260,6 @@ void MX_FREERTOS_Init(void) {
   cfgQueueHandle = osMessageQueueNew(4, sizeof(CfgRequest), &cfgQueue_attributes);
   cfgResultQueueHandle = osMessageQueueNew(4, sizeof(CfgResult), &cfgResultQueue_attributes);
   uploadQueueHandle = osMessageQueueNew(2, sizeof(EnvSample), &uploadQueue_attributes);
-  espCommandQueueHandle = osMessageQueueNew(4, sizeof(EspRequest), &espCommandQueue_attributes);
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
@@ -293,7 +290,7 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN RTOS_EVENTS */
   if (!i2cMutexHandle || !flashMutexHandle || !norMutexHandle || !rtcSampleSemHandle || !serviceTimerHandle ||
       !key_log_queueHandle || !uartRxQueueHandle || !displayQueueHandle || !cfgQueueHandle || !cfgResultQueueHandle ||
-      !uploadQueueHandle || !espCommandQueueHandle || !systemEventsHandle || !defaultTaskHandle || !logTaskHandle ||
+      !uploadQueueHandle || !systemEventsHandle || !defaultTaskHandle || !logTaskHandle ||
       !uartRxTaskHandle || !sensorTaskHandle || !displayTaskHandle || !cfgTaskHandle || !networkTaskHandle ||
       !watchdogTaskHandle)
       Error_Handler();
@@ -957,12 +954,16 @@ void StartCfgTask(void *argument)
 void StartNetworkTask(void *argument)
 {
   /* USER CODE BEGIN StartNetworkTask */
+  EthInit();
   if (osTimerStart(serviceTimerHandle, 1000U) != osOK) Error_Handler();
   EnvSample sample;
   bool have_sample = false;
   for (;;)
   {
-    osEventFlagsWait(systemEventsHandle, REPORT_DUE, osFlagsWaitAny, osWaitForever);
+    EthPoll();
+    uint32_t events = osEventFlagsWait(systemEventsHandle, REPORT_DUE, osFlagsWaitAny, 2U);
+    if (events & osFlagsError) continue;
+    eth_stats.stack_words = uxTaskGetStackHighWaterMark(NULL);
     EnvUpdate_Service();
     while (osMessageQueueGet(uploadQueueHandle, &sample, NULL, 0) == osOK)
       have_sample = true;
@@ -1109,9 +1110,9 @@ void AppBridge_GetSystemInfo(AppSystemInfo *info)
     info->sensor_bmp280 = (uint8_t)atomic_load(&st_bmp280);
     info->sensor_ags10 = (uint8_t)atomic_load(&st_ags10);
     info->nor_ok = (uint8_t)atomic_load(&st_nor);
-    if (info->net_status == 2U || info->net_status == 3U) info->esp_ok = 1U;
-    else if (info->net_status == 1U) info->esp_ok = 2U;
-    else info->esp_ok = 0U;
+    if (info->net_status == 2U || info->net_status == 3U) info->eth_ok = 1U;
+    else if (info->net_status == 1U) info->eth_ok = 2U;
+    else info->eth_ok = 0U;
 
     /* Compute CPU utilization via FreeRTOS idle task runtime counter delta */
     static uint32_t prev_total, prev_idle;
@@ -1196,7 +1197,7 @@ static void RunCommand(const char *line)
 
     if (strcmp(line, "help") == 0)
     {
-        result.reply = "help | loglv 0..3 | save | status | stacks | cpu | sync | lvmem | i2cscan | lcd | lcdtest | calib | esp | nor | outbox | append | last | modbus | ota | sensor | reboot\r\n";
+        result.reply = "help | loglv 0..3 | save | status | stacks | cpu | sync | lvmem | i2cscan | lcd | lcdtest | calib | eth | nor | outbox | append | last | modbus | ota | sensor | reboot\r\n";
     }
     else if (strcmp(line, "reboot") == 0)
     {
@@ -1256,10 +1257,12 @@ static void RunCommand(const char *line)
         else result.reply = "NOR: empty or unavailable\r\n";
         osMutexRelease(norMutexHandle);
     }
-    else if (strcmp(line, "esp") == 0)
+    else if (strcmp(line, "eth") == 0)
     {
-        EnvNetwork_RequestProbe();
-        result.reply = "ESP8266 probe scheduled; see sync\r\n";
+        snprintf(result.sensor_line, sizeof(result.sensor_line),
+                 "IP=%s PHY=%08lX link=%luM rx=%lu tx=%lu HTTP=%lu\r\n",
+                 ENV_ETH_IP, (unsigned long)eth_stats.phy_id, (unsigned long)eth_stats.link_mbps,
+                 (unsigned long)eth_stats.rx, (unsigned long)eth_stats.tx, (unsigned long)eth_stats.http_status);
     }
     else if (strcmp(line, "ota") == 0)
     {

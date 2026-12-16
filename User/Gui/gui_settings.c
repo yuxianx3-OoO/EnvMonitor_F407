@@ -14,8 +14,8 @@ static uint8_t cur_net_status;
 static lv_obj_t *val_thr;
 static lv_obj_t *val_mb_addr;
 static lv_obj_t *val_mb_baud;
-static lv_obj_t *dot_wifi;
-static lv_obj_t *val_wifi;
+static lv_obj_t *dot_lan;
+static lv_obj_t *val_lan;
 static lv_obj_t *val_log;
 static lv_obj_t *val_scr;
 static lv_obj_t *val_date;
@@ -38,7 +38,7 @@ typedef enum
     ITEM_THR = 0,
     ITEM_MB_ADDR,
     ITEM_MB_BAUD,
-    ITEM_WIFI,
+    ITEM_LAN,
     ITEM_LOG,
     ITEM_SCR,
     ITEM_TIME,
@@ -54,7 +54,7 @@ static const char *NetStatusText(uint8_t st, uint32_t *col)
     switch (st)
     {
     case 1U: *col = GUI_HEX_WARN;    return "连接中";
-    case 2U: *col = GUI_HEX_HUM;     return "已连WiFi";
+    case 2U: *col = GUI_HEX_HUM;     return "已连LAN";
     case 3U: *col = GUI_HEX_GOOD;    return "已在线";
     case 4U: *col = GUI_HEX_ALARM;   return "重试中";
     default: *col = GUI_HEX_DIM;     return "未配置";
@@ -409,18 +409,18 @@ static void OpenDateTimeModal(void)
     AddModalButtons(box, 220, 188, "保存", false, OnDateTimeSave);
 }
 
-/* ---------- Modal 7: WiFi / MQTT Status ---------- */
-static void OpenWifiModal(void)
+/* ---------- Modal 7: LAN / MQTT Status ---------- */
+static void OpenLanModal(void)
 {
-    lv_obj_t *box = BeginModal(214, 196, "WiFi / MQTT 状态", NULL);
+    lv_obj_t *box = BeginModal(214, 196, "LAN / MQTT 状态", NULL);
     uint32_t col;
     const char *st = NetStatusText(cur_net_status, &col);
 
     char info_txt[160];
     snprintf(info_txt, sizeof(info_txt),
-             "当前状态：%s\n设备编号：%s\nMQTT：%s:%u\nHTTP：%s:%u",
+             "当前状态：%s\nIP: %s\nMQTT：%s:%u\nHTTP：%s:%u",
              st,
-             ENV_DEVICE_ID,
+             ENV_ETH_IP,
              ENV_MQTT_HOST[0] ? ENV_MQTT_HOST : "未配置", (unsigned)ENV_MQTT_PORT,
              ENV_HTTP_HOST[0] ? ENV_HTTP_HOST : "未配置", (unsigned)ENV_HTTP_PORT);
 
@@ -490,8 +490,8 @@ static void OnItemClicked(lv_event_t *e)
         OpenRollerModal(ITEM_MB_BAUD, "Modbus 波特率", "4800\n9600\n19200\n38400\n115200", sel);
         break;
     }
-    case ITEM_WIFI:
-        OpenWifiModal();
+    case ITEM_LAN:
+        OpenLanModal();
         break;
     case ITEM_LOG:
         OpenRollerModal(ITEM_LOG, "日志输出等级", "OFF\nERROR\nWARN\nINFO", cur_cfg.log_level);
@@ -628,7 +628,7 @@ lv_obj_t *GuiSettings_Create(const GuiSettingsCallbacks *cbs)
     lv_obj_t *g_comm = CreateSection(scroll, "通信");
     val_mb_addr = AddRow(g_comm, "Modbus 地址", ITEM_MB_ADDR, true, GUI_HEX_MUTED, NULL);
     val_mb_baud = AddRow(g_comm, "Modbus 波特率", ITEM_MB_BAUD, true, GUI_HEX_MUTED, NULL);
-    val_wifi    = AddRow(g_comm, "WiFi / MQTT", ITEM_WIFI, false, GUI_HEX_MUTED, &dot_wifi);
+    val_lan    = AddRow(g_comm, "LAN / MQTT", ITEM_LAN, false, GUI_HEX_MUTED, &dot_lan);
 
     lv_obj_t *g_sys = CreateSection(scroll, "系统");
     val_log  = AddRow(g_sys, "日志等级", ITEM_LOG, true, GUI_HEX_MUTED, NULL);
@@ -651,7 +651,7 @@ void GuiSettings_ClearRefs(void)
     GuiSettings_CloseModal();
     scr_set = NULL;
     memset(&sb_set, 0, sizeof(sb_set));
-    val_thr = val_mb_addr = val_mb_baud = dot_wifi = val_wifi = NULL;
+    val_thr = val_mb_addr = val_mb_baud = dot_lan = val_lan = NULL;
     val_log = val_scr = val_date = val_ota = NULL;
 }
 
@@ -677,8 +677,8 @@ void GuiSettings_Update(const AppConfig *cfg, const AppDateTime *dt, uint32_t vo
 
     uint32_t wcol;
     const char *wtxt = NetStatusText(net_status, &wcol);
-    lv_obj_set_style_bg_color(dot_wifi, lv_color_hex(wcol), 0);
-    GuiTheme_SetLabelTextIfChanged(val_wifi, wtxt);
+    lv_obj_set_style_bg_color(dot_lan, lv_color_hex(wcol), 0);
+    GuiTheme_SetLabelTextIfChanged(val_lan, wtxt);
 
     uint8_t lv = cfg->log_level < 4U ? cfg->log_level : 3U;
     GuiTheme_SetLabelTextIfChanged(val_log, log_names[lv]);

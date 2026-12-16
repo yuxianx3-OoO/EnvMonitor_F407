@@ -54,7 +54,7 @@ typedef struct
     uint8_t sensor_bmp280;  /* 0=err, 1=ok */
     uint8_t sensor_ags10;   /* 0=err, 1=ok, 2=warming/cal */
     uint8_t nor_ok;         /* 0=err, 1=ok */
-    uint8_t esp_ok;         /* 0=off, 1=ok, 2=joining */
+    uint8_t eth_ok;         /* 0=off, 1=ok, 2=joining */
 } AppSystemInfo;
 
 /* Implemented in freertos.c */

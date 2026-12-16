@@ -68,6 +68,13 @@ if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_options(FreeRTOS PRIVATE -Os)
 endif()
 
+set(LWIP_DIR Middlewares/Third_Party/lwip/src)
+file(GLOB LWIP_SOURCES CONFIGURE_DEPENDS ${LWIP_DIR}/core/*.c ${LWIP_DIR}/core/ipv4/*.c)
+list(APPEND LWIP_SOURCES ${LWIP_DIR}/netif/ethernet.c ${LWIP_DIR}/apps/mqtt/mqtt.c)
+set_source_files_properties(${LWIP_SOURCES} PROPERTIES COMPILE_OPTIONS "-Os")
+# Keep debug symbols while fitting the wired stack into the same app slot.
+set_property(TARGET ${CMAKE_PROJECT_NAME} STM32_Drivers PROPERTY INTERPROCEDURAL_OPTIMIZATION_DEBUG TRUE)
+set_property(TARGET FreeRTOS PROPERTY INTERPROCEDURAL_OPTIMIZATION_DEBUG FALSE)
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
@@ -75,7 +82,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     User/BSP/Src/bsp_settings.c
     User/BSP/Src/bsp_nor.c
     User/BSP/Src/bsp_modbus.c
-    User/BSP/Src/bsp_esp.c
+    User/Net/eth_net.c
+    ${LWIP_SOURCES}
     User/Display/display.c
     User/Display/Font/font12.c
     User/BSP/Src/bsp_led.c
@@ -119,6 +127,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     Middlewares/Third_Party/EasyLogger
     Middlewares/Third_Party/lvgl
     User/App/Inc
+    User/Net
+    ${LWIP_DIR}/include
     User/Display
     User/Display/Font
     User/Gui

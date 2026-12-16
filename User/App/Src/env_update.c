@@ -1,7 +1,7 @@
 #include "env_update.h"
 #include "env_config.h"
 #include "env_image.h"
-#include "bsp_esp.h"
+#include "eth_net.h"
 #include "display.h"
 #include "main.h"
 #include <stdatomic.h>
@@ -22,7 +22,7 @@ static uint32_t expected_version, expected_size, expected_crc;
 
 static bool CanRequest(void)
 {
-    return ENV_OTA_HOST[0] && (ENV_OTA_TLS || ENV_OTA_ALLOW_HTTP) &&
+    return ENV_OTA_HOST[0] && !ENV_OTA_TLS && ENV_OTA_ALLOW_HTTP &&
            phase != UPDATE_WAIT && phase != UPDATE_RECEIVE &&
            phase != UPDATE_VERIFY && phase != UPDATE_TRIAL && !request;
 }
@@ -93,7 +93,7 @@ static bool Read(void *data, size_t length)
         size_t got = 0;
         size_t count = length - position;
         if (count > 256U) count = 256U;
-        if (!Esp_Receive((uint8_t *)data + position, count, &got)) return false;
+        if (!EthRead((uint8_t *)data + position, count, &got)) return false;
         position += got;
         if (!got) osDelay(70);
     }
@@ -117,7 +117,7 @@ static bool Header(uint32_t offset, uint32_t *length, uint32_t *total)
                 ahead_size = ahead_pos = 0;
                 while (!ahead_size && HAL_GetTick() - start < 5000U)
                 {
-                    if (!Esp_Receive(ahead, sizeof(ahead), &ahead_size)) return false;
+                    if (!EthRead(ahead, sizeof(ahead), &ahead_size)) return false;
                     if (!ahead_size) osDelay(70);
                 }
                 if (!ahead_size) return false;
@@ -161,28 +161,12 @@ static bool Header(uint32_t offset, uint32_t *length, uint32_t *total)
 static bool Open(uint32_t offset, uint32_t *length, uint32_t *total)
 {
     ahead_size = ahead_pos = 0;
-    char command[160], http[224], range[48] = "";
-    Esp_Command("AT+CIPCLOSE", "OK", 500);
-    if (!Esp_Command("AT+CIPMUX=0", "OK", 800) ||
-        !Esp_Command("AT+CIPRECVMODE=1", "OK", 800) ||
-        !Esp_Command("AT+CIPDINFO=0", "OK", 800)) return false;
-    if (ENV_OTA_TLS)
-    {
-        if (!Esp_Command("AT+CIPSSLCCONF=2,0,0", "OK", 1000)) return false;
-        snprintf(command, sizeof(command), "AT+CIPSSLCCN=\"%s\"", ENV_OTA_HOST);
-        if (!Esp_Command(command, "OK", 1000)) return false;
-        snprintf(command, sizeof(command), "AT+CIPSSLCSNI=\"%s\"", ENV_OTA_HOST);
-        if (!Esp_Command(command, "OK", 1000)) return false;
-    }
-    snprintf(command, sizeof(command), "AT+CIPSTART=\"%s\",\"%s\",%u",
-             ENV_OTA_TLS ? "SSL" : "TCP", ENV_OTA_HOST, ENV_OTA_PORT);
-    if (!Esp_Command(command, "OK", 15000)) return false;
+    char http[224], range[48] = "";
     if (offset) snprintf(range, sizeof(range), "Range: bytes=%lu-\r\n", (unsigned long)offset);
     int count = snprintf(http, sizeof(http), "GET %s HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n",
                          ENV_OTA_PATH, ENV_OTA_HOST, range);
     if (count <= 0 || count >= (int)sizeof(http)) return false;
-    snprintf(command, sizeof(command), "AT+CIPSEND=%d", count);
-    return Esp_Send(command, http, count, "SEND OK") && Header(offset, length, total);
+    return EthRequest(ENV_OTA_HOST, ENV_OTA_PORT, http, count) && Header(offset, length, total);
 }
 
 static bool Download(EnvImageState *state)
@@ -282,7 +266,7 @@ void EnvUpdate_Service(void)
             NVIC_SystemReset();
         return;
     }
-    if (!request || !ENV_OTA_HOST[0] || (!ENV_OTA_TLS && !ENV_OTA_ALLOW_HTTP) ||
+    if (!request || !ENV_OTA_HOST[0] || ENV_OTA_TLS || !ENV_OTA_ALLOW_HTTP || !eth_stats.link_mbps ||
         (retry && (int32_t)(HAL_GetTick() - retry) < 0)) return;
     if (!have_metadata)
     {
@@ -299,7 +283,7 @@ void EnvUpdate_Service(void)
     }
     phase = UPDATE_WAIT;
     bool staged = Download(&state);
-    Esp_Command("AT+CIPCLOSE", "OK", 1000);
+    EthClose();
     if (staged) NVIC_SystemReset();
     have_metadata = EnvImage_Load(&state);
     retry = HAL_GetTick() + 10000U;

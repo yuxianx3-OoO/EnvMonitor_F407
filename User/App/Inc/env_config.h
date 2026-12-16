@@ -1,11 +1,14 @@
 #ifndef ENV_CONFIG_H
 #define ENV_CONFIG_H
 
-#ifndef ENV_WIFI_SSID
-#define ENV_WIFI_SSID ""
+#ifndef ENV_ETH_IP
+#define ENV_ETH_IP "169.254.29.48"
 #endif
-#ifndef ENV_WIFI_PASSWORD
-#define ENV_WIFI_PASSWORD ""
+#ifndef ENV_ETH_MASK
+#define ENV_ETH_MASK "255.255.0.0"
+#endif
+#ifndef ENV_ETH_GATEWAY
+#define ENV_ETH_GATEWAY "0.0.0.0"
 #endif
 #ifndef ENV_MQTT_HOST
 #define ENV_MQTT_HOST ""
@@ -23,10 +26,14 @@
 #define ENV_DEVICE_ID "env-f407"
 #endif
 #ifndef ENV_HTTP_HOST
-#define ENV_HTTP_HOST ""
+#define ENV_HTTP_HOST "192.168.31.109"
+#endif
+#ifndef ENV_HTTP_PEER
+/* Direct cable: TCP relay on the PC's Ethernet interface. */
+#define ENV_HTTP_PEER "169.254.29.47"
 #endif
 #ifndef ENV_HTTP_PORT
-#define ENV_HTTP_PORT 80U
+#define ENV_HTTP_PORT 8080U
 #endif
 #ifndef ENV_HTTP_PATH
 #define ENV_HTTP_PATH "/samples"

@@ -137,7 +137,7 @@ void GuiTheme_CreateStatusBar(lv_obj_t *parent, GuiStatusBar *sb)
     lv_label_set_text(sb->lbl_alarm, "● 报警");
     lv_obj_add_flag(sb->lbl_alarm, LV_OBJ_FLAG_HIDDEN);
 
-    /* Right side cluster: WiFi icon, MB tag, battery text, battery bar */
+    /* Right side cluster: LAN icon, MB tag, battery text, battery bar */
     sb->bar_bat = lv_bar_create(sb->bar);
     lv_obj_set_size(sb->bar_bat, 18, 9);
     lv_obj_align(sb->bar_bat, LV_ALIGN_RIGHT_MID, -10, 0);
@@ -168,11 +168,11 @@ void GuiTheme_CreateStatusBar(lv_obj_t *parent, GuiStatusBar *sb)
     lv_obj_align(sb->lbl_mb, LV_ALIGN_RIGHT_MID, -68, 0);
     lv_label_set_text(sb->lbl_mb, "MB");
 
-    sb->lbl_wifi = lv_label_create(sb->bar);
-    lv_obj_set_style_text_font(sb->lbl_wifi, &gui_font_cn_14, 0);
-    lv_obj_set_style_text_color(sb->lbl_wifi, lv_color_hex(GUI_HEX_DIM), 0);
-    lv_obj_align(sb->lbl_wifi, LV_ALIGN_RIGHT_MID, -94, 0);
-    lv_label_set_text(sb->lbl_wifi, LV_SYMBOL_WIFI);
+    sb->lbl_lan = lv_label_create(sb->bar);
+    lv_obj_set_style_text_font(sb->lbl_lan, &gui_font_cn_12, 0);
+    lv_obj_set_style_text_color(sb->lbl_lan, lv_color_hex(GUI_HEX_DIM), 0);
+    lv_obj_align(sb->lbl_lan, LV_ALIGN_RIGHT_MID, -94, 0);
+    lv_label_set_text(sb->lbl_lan, "LAN");
 }
 
 void GuiTheme_UpdateStatusBar(GuiStatusBar *sb, const AppDateTime *dt, uint32_t voltage_mv,
@@ -197,12 +197,12 @@ void GuiTheme_UpdateStatusBar(GuiStatusBar *sb, const AppDateTime *dt, uint32_t 
         lv_obj_add_flag(sb->lbl_alarm, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* WiFi icon color: online=primary, wifi=blue, joining=warn, off/retry=dim */
-    uint32_t wifi_col = GUI_HEX_DIM;
-    if (net_status == 3U) wifi_col = GUI_HEX_PRIMARY;
-    else if (net_status == 2U) wifi_col = GUI_HEX_HUM;
-    else if (net_status == 1U) wifi_col = GUI_HEX_WARN;
-    lv_obj_set_style_text_color(sb->lbl_wifi, lv_color_hex(wifi_col), 0);
+    /* LAN icon color: online=primary, lan=blue, joining=warn, off/retry=dim */
+    uint32_t lan_col = GUI_HEX_DIM;
+    if (net_status == 3U) lan_col = GUI_HEX_PRIMARY;
+    else if (net_status == 2U) lan_col = GUI_HEX_HUM;
+    else if (net_status == 1U) lan_col = GUI_HEX_WARN;
+    lv_obj_set_style_text_color(sb->lbl_lan, lv_color_hex(lan_col), 0);
 
     lv_obj_set_style_text_color(sb->lbl_mb,
         lv_color_hex(modbus_on ? GUI_HEX_PRIMARY : GUI_HEX_DIM), 0);

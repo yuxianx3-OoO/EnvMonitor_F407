@@ -1,7 +1,8 @@
 #include "env_network.h"
 #include "env_config.h"
 #include "env_update.h"
-#include "bsp_esp.h"
+#include "eth_net.h"
+#include "lwip/apps/mqtt.h"
 #include "bsp_nor.h"
 #include "bsp_settings.h"
 #include "main.h"
@@ -11,121 +12,127 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { NET_DISABLED, NET_JOINING, NET_WIFI, NET_ONLINE, NET_RETRY };
+enum { NET_DISABLED, NET_JOINING, NET_LINK, NET_ONLINE, NET_RETRY };
 static atomic_uint network_status;
-static bool mqtt, wifi, pending;
-static char ack[32], pending_json[224];
-static uint32_t retry_at, last_report, sequence, session, last_poll;
-static uint32_t last_sample_tick;
-static unsigned failures;
-static unsigned mqtt_failures;
-static uint32_t mqtt_retry_at;
+static bool pending, http_online;
+static char pending_json[224], ack[32];
+static uint32_t retry_at, last_report, sequence, session, last_sample_tick;
 extern osMutexId_t norMutexHandle;
-
-static bool At(const char *command, uint32_t timeout)
-{
-    return Esp_Command(command, "OK", timeout);
-}
-
-static bool Escape(char *out, size_t size, const char *in)
-{
-    while (*in)
-    {
-        if ((unsigned char)*in < 32 || size < 3U) return false;
-        if (*in == '"' || *in == '\\' || *in == ',') { *out++ = '\\'; size--; }
-        *out++ = *in++;
-        size--;
-    }
-    *out = 0;
-    return true;
-}
-
-static bool Join(void)
-{
-    char ssid[67], password[131], command[225];
-    if (!Escape(ssid, sizeof(ssid), ENV_WIFI_SSID) ||
-        !Escape(password, sizeof(password), ENV_WIFI_PASSWORD)) return false;
-    if (failures && failures % 3U == 0U)
-        Esp_Command("AT+RST", "ready", 3000);
-    if (!Esp_CheckAt() || !At("ATE0", 1000) || !At("AT+CWMODE=1", 1500)) return false;
-    At("AT+SYSSTORE=0", 1000);
-    snprintf(command, sizeof(command), "AT+CWJAP=\"%s\",\"%s\"", ssid, password);
-    return At(command, 18000) && At("AT+CIPSTA?", 1000);
-}
-
-static bool MqttConnect(void)
-{
-    char command[240], username[96], password[96];
-    if (!Escape(username, sizeof(username), ENV_MQTT_USER) ||
-        !Escape(password, sizeof(password), ENV_MQTT_PASSWORD)) return false;
-    At("AT+MQTTCLEAN=0", 1200);
-    int length = snprintf(command, sizeof(command), "AT+MQTTUSERCFG=0,1,\"%s\",\"%s\",\"%s\",0,0,\"\"",
-                          ENV_DEVICE_ID, username, password);
-    if (length < 0 || length >= (int)sizeof(command) || !At(command, 1500) ||
-        !At("AT+MQTTCONNCFG=0,30,0,\"\",\"\",0,0", 1500)) return false;
-    snprintf(command, sizeof(command), "AT+MQTTCONN=0,\"%s\",%u,0", ENV_MQTT_HOST, ENV_MQTT_PORT);
-    if (!At(command, 8000)) return false;
-    snprintf(command, sizeof(command), "AT+MQTTSUB=0,\"env/%s/cmd\",1", ENV_DEVICE_ID);
-    return At(command, 2000);
-}
-
-static bool Publish(const char *suffix, const char *payload)
-{
-    char command[128];
-    snprintf(command, sizeof(command), "AT+MQTTPUBRAW=0,\"env/%s/%s\",%u,1,0",
-             ENV_DEVICE_ID, suffix, (unsigned)strlen(payload));
-    return Esp_Send(command, payload, strlen(payload), "+MQTTPUB:OK");
-}
 
 static bool Http(const char *payload)
 {
-    char command[128], request[400], response[256];
-    At("AT+CIPCLOSE", 1000);
-    if (!At("AT+CIPMUX=0", 1000) || !At("AT+CIPRECVMODE=1", 1000) ||
-        !At("AT+CIPDINFO=0", 1000)) return false;
-    snprintf(command, sizeof(command), "AT+CIPSTART=\"TCP\",\"%s\",%u", ENV_HTTP_HOST, ENV_HTTP_PORT);
-    if (!At(command, 5000)) return false;
-    int length = snprintf(request, sizeof(request),
-                          "POST %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\n"
-                          "Content-Length: %u\r\nConnection: close\r\n\r\n%s",
-                          ENV_HTTP_PATH, ENV_HTTP_HOST, (unsigned)strlen(payload), payload);
-    bool okay = false;
-    if (length > 0 && length < (int)sizeof(request))
-    {
-        snprintf(command, sizeof(command), "AT+CIPSEND=%u", (unsigned)length);
-        if (Esp_Send(command, request, length, "SEND OK"))
-        {
-            size_t used = 0;
-            uint32_t start = HAL_GetTick();
-            while (used < sizeof(response) - 1U && HAL_GetTick() - start < 4000U)
-            {
-                size_t got = 0;
-                if (Esp_Receive(response + used, sizeof(response) - used - 1U, &got)) used += got;
-                response[used] = 0;
-                if (strstr(response, "\r\n"))
-                {
-                    okay = !strncmp(response, "HTTP/1.", 7) && used >= 13 &&
-                           response[8] == ' ' && response[9] == '2';
-                    break;
-                }
-                osDelay(100);
-            }
+    char request[448], response[96];
+    int n = snprintf(request, sizeof(request),
+                     "POST %s HTTP/1.1\r\nHost: %s:%u\r\nContent-Type: application/json\r\n"
+                     "Content-Length: %u\r\nConnection: close\r\n\r\n%s",
+                     ENV_HTTP_PATH, ENV_HTTP_HOST, ENV_HTTP_PORT, (unsigned)strlen(payload), payload);
+    eth_stats.http_status = 0;
+    if (n <= 0 || n >= (int)sizeof(request) ||
+        !EthRequest(ENV_HTTP_PEER, ENV_HTTP_PORT, request, n)) return false;
+    size_t used = 0, got;
+    while (used < sizeof(response)-1 && EthRead(response+used, sizeof(response)-1-used, &got)) {
+        used += got;
+        response[used] = 0;
+        if (strstr(response, "\r\n")) {
+            if (used >= 14 && !strncmp(response, "HTTP/1.", 7) && response[8]==' ' &&
+                strspn(response+9, "0123456789")==3 && response[12]==' ')
+                eth_stats.http_status = (response[9]-'0')*100 + (response[10]-'0')*10 + response[11]-'0';
+            break;
         }
     }
-    At("AT+CIPCLOSE", 1000);
-    return okay;
+    EthClose();
+    return eth_stats.http_status >= 200 && eth_stats.http_status < 300;
 }
 
-void Esp_OnLine(const char *line)
+#define TOPIC "env/" ENV_DEVICE_ID "/"
+static mqtt_client_t *client;
+static char command[224];
+static size_t command_len;
+static bool accept_command, command_ready, mqtt_ready, connecting;
+static uint32_t mqtt_retry;
+static int publish_result;
+
+static void Incoming(void *arg, const char *topic, uint32_t len)
 {
-    if (!strcmp(line, "WIFI DISCONNECT") || !strcmp(line, "ready")) wifi = mqtt = false;
-    if (!strncmp(line, "+MQTTDISCONNECTED:", 18)) mqtt = false;
-    static const char prefix[] = "+MQTTSUBRECV:0,\"env/" ENV_DEVICE_ID "/cmd\",";
-    if (strncmp(line, prefix, sizeof(prefix) - 1U)) return;
-    const char *size = line + sizeof(prefix) - 1U;
-    char *payload;
-    unsigned long length = strtoul(size, &payload, 10);
-    if (payload == size || *payload++ != ',' || strlen(payload) != length) return;
+    (void)arg;
+    accept_command = !command_ready && !strcmp(topic, TOPIC "cmd") && len && len < sizeof(command);
+    command_len = 0;
+}
+
+static void Data(void *arg, const uint8_t *data, uint16_t len, uint8_t flags)
+{
+    (void)arg;
+    if (!accept_command) return;
+    if (len >= sizeof(command)-command_len || memchr(data, 0, len)) {
+        accept_command = false;
+        return;
+    }
+    memcpy(command+command_len, data, len);
+    command_len += len;
+    if (flags & MQTT_DATA_FLAG_LAST) {
+        command[command_len] = 0;
+        command_ready = true;
+        accept_command = false;
+    }
+}
+
+static void Subscribed(void *arg, err_t err)
+{
+    (void)arg;
+    connecting = false;
+    mqtt_ready = err == ERR_OK;
+}
+
+static void Connection(mqtt_client_t *c, void *arg, mqtt_connection_status_t status)
+{
+    (void)arg;
+    mqtt_ready = false;
+    connecting = false;
+    if (status == MQTT_CONNECT_ACCEPTED) {
+        mqtt_set_inpub_callback(c, Incoming, Data, NULL);
+        connecting = mqtt_subscribe(c, TOPIC "cmd", 1, Subscribed, NULL) == ERR_OK;
+    }
+}
+
+static void Broker(void)
+{
+    if (!ENV_MQTT_HOST[0] || mqtt_ready || connecting ||
+        (int32_t)(HAL_GetTick()-mqtt_retry) < 0) return;
+    mqtt_retry = HAL_GetTick() + 10000;
+    ip_addr_t addr;
+    if (!ipaddr_aton(ENV_MQTT_HOST, &addr)) return;
+    if (!client) client = mqtt_client_new();
+    if (!client) return;
+    if (mqtt_client_is_connected(client)) mqtt_disconnect(client);
+    struct mqtt_connect_client_info_t info = {
+        .client_id = ENV_DEVICE_ID, .keep_alive = 30,
+        .client_user = ENV_MQTT_USER[0] ? ENV_MQTT_USER : NULL,
+        .client_pass = ENV_MQTT_PASSWORD[0] ? ENV_MQTT_PASSWORD : NULL
+    };
+    connecting = mqtt_client_connect(client, &addr, ENV_MQTT_PORT, Connection, NULL, &info) == ERR_OK;
+}
+
+static void Published(void *arg, err_t err)
+{
+    (void)arg;
+    publish_result = err == ERR_OK ? 1 : -1;
+}
+
+static bool Publish(const char *topic, const char *payload)
+{
+    publish_result = 0;
+    if (!mqtt_ready || mqtt_publish(client, topic, payload, strlen(payload), 1, 0, Published, NULL) != ERR_OK)
+        return false;
+    uint32_t start = HAL_GetTick();
+    while (!publish_result && mqtt_ready && HAL_GetTick()-start < 5000U && EthPoll()) osDelay(2);
+    if (publish_result == 1) return true;
+    mqtt_disconnect(client);
+    mqtt_ready = connecting = false;
+    return false;
+}
+
+static void HandleCommand(const char *payload)
+{
     if (!strcmp(payload, "ota"))
         strcpy(ack, EnvUpdate_Request() ? "ota scheduled" : "ota unavailable");
     else if (!strncmp(payload, "ota ", 4))
@@ -141,22 +148,10 @@ void Esp_OnLine(const char *line)
     else strcpy(ack, "invalid command");
 }
 
-static void ProbeComplete(bool okay)
-{
-    network_status = okay ? NET_WIFI : NET_RETRY;
-}
-
-void EnvNetwork_RequestProbe(void)
-{
-    const EspRequest request = { "AT", "OK", 500, 2, ProbeComplete };
-    Esp_Queue(&request);
-}
 unsigned EnvNetwork_Status(void) { return network_status; }
 
 bool EnvNetwork_Service(const EnvSample *sample, bool ready)
 {
-    Esp_Service();
-    if (!ENV_WIFI_SSID[0]) return false;
     uint32_t now = HAL_GetTick();
     if (!session)
     {
@@ -192,66 +187,44 @@ bool EnvNetwork_Service(const EnvSample *sample, bool ready)
             last_sample_tick = sample->tick;
         }
     }
-    if ((int32_t)(now - retry_at) < 0 && retry_at) return false;
-    if (!wifi)
-    {
+    if (!EthPoll()) {
+        if (client && (connecting || mqtt_ready)) mqtt_disconnect(client);
+        connecting = mqtt_ready = http_online = false;
         network_status = NET_JOINING;
-        wifi = Join();
-        if (!wifi) goto retry;
+        return false;
     }
-    if (now - last_poll >= 30000U)
-    {
-        last_poll = now;
-        if (!At("AT+CWJAP?", 1500)) goto retry;
+    Broker();
+    if (command_ready && !ack[0]) {
+        HandleCommand(command);
+        command_ready = false;
     }
-    if (ENV_MQTT_HOST[0] && !mqtt &&
-        (!mqtt_retry_at || (int32_t)(now - mqtt_retry_at) >= 0))
-    {
-        mqtt = MqttConnect();
-        if (!mqtt)
-            mqtt_retry_at = HAL_GetTick() + 5000U * (++mqtt_failures > 6U ? 6U : mqtt_failures);
-        else
-        {
-            mqtt_failures = 0;
-            mqtt_retry_at = 0;
-        }
-        if (!mqtt && !ENV_HTTP_HOST[0]) goto retry;
-    }
-    char line[256];
-    for (unsigned index = 0; index < 8 && Esp_ReadLine(line, sizeof(line), 0); index++)
-        Esp_OnLine(line);
-    if (mqtt && ack[0] && Publish("ack", ack)) ack[0] = 0;
-    if (ready && (mqtt || ENV_HTTP_HOST[0]))
-    {
+    if (ack[0] && Publish(TOPIC "ack", ack)) ack[0] = 0;
+    if (retry_at && (int32_t)(now - retry_at) < 0) return false;
+    if (ready && (ENV_HTTP_HOST[0] || mqtt_ready)) {
         char oldest[224];
         uint32_t token;
         osMutexAcquire(norMutexHandle, osWaitForever);
         bool cached = Nor_OutboxGet(oldest, sizeof(oldest), &token);
         osMutexRelease(norMutexHandle);
-        if (cached || pending)
-        {
+        if (cached || pending) {
             const char *payload = cached ? oldest : pending_json;
-            bool sent = ENV_HTTP_HOST[0] ? Http(payload) : mqtt && Publish("sample", payload);
-            if (sent && mqtt && ENV_HTTP_HOST[0] && !Publish("sample", payload)) mqtt = false;
-            if (!sent) goto retry;
-            if (cached)
-            {
+            if (ENV_HTTP_HOST[0]) http_online = Http(payload);
+            bool sent = ENV_HTTP_HOST[0] ? http_online : Publish(TOPIC "sample", payload);
+            if (!sent) {
+                retry_at = HAL_GetTick()+5000U;
+                network_status = NET_RETRY;
+                return false;
+            }
+            eth_stats.reports++;
+            if (ENV_HTTP_HOST[0] && mqtt_ready) Publish(TOPIC "sample", payload);
+            if (cached) {
                 osMutexAcquire(norMutexHandle, osWaitForever);
                 Nor_OutboxAck(token);
                 osMutexRelease(norMutexHandle);
-            }
-            else pending = false;
+            } else pending = false;
         }
     }
-    failures = 0;
     retry_at = 0;
-    network_status = (mqtt || ENV_HTTP_HOST[0]) ? NET_ONLINE : NET_WIFI;
-    return wifi;
-
-retry:
-    wifi = mqtt = false;
-    failures++;
-    retry_at = HAL_GetTick() + 5000U;
-    network_status = NET_RETRY;
-    return false;
+    network_status = (http_online || mqtt_ready) ? NET_ONLINE : NET_LINK;
+    return true;
 }

@@ -96,7 +96,7 @@ lv_obj_t *GuiInfo_Create(lv_event_cb_t on_nav, lv_event_cb_t on_back)
     lv_obj_set_pos(sec, 12, 152);
     lv_label_set_text(sec, "传感器与外设状态");
 
-    static const char *const names[6] = {"AHT10", "BH1750", "BMP280", "AGS10", "W25Q128", "ESP8266"};
+    static const char *const names[6] = {"AHT10", "BH1750", "BMP280", "AGS10", "W25Q128", "RMII PHY"};
     static const char *const roles[6] = {"温湿度", "光照", "气压", "TVOC", "存储", "网络"};
 
     for (unsigned i = 0; i < 6U; i++)
@@ -182,7 +182,7 @@ void GuiInfo_Update(const AppSystemInfo *info, const AppDateTime *dt,
     SetPeripState(2, "气压", info->sensor_bmp280);
     SetPeripState(3, "TVOC", info->sensor_ags10);
     SetPeripState(4, "存储", info->nor_ok);
-    SetPeripState(5, "网络", info->esp_ok);
+    SetPeripState(5, "网络", info->eth_ok);
 }
 
 void GuiInfo_TickBlink(void)

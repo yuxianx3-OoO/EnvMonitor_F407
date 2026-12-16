@@ -39,7 +39,7 @@ typedef struct
     lv_obj_t *bar;
     lv_obj_t *lbl_clock;
     lv_obj_t *lbl_alarm;
-    lv_obj_t *lbl_wifi;
+    lv_obj_t *lbl_lan;
     lv_obj_t *lbl_mb;
     lv_obj_t *lbl_bat;
     lv_obj_t *bar_bat;
